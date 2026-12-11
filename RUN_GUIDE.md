@@ -34,16 +34,26 @@ Làm lần lượt mục 1 → 10. Mỗi khối lệnh copy–paste nguyên kh�
 
 **Mỗi máy nhận 1 mô hình + 1 dải + một vài giá trị ε** và chỉ chạy đúng phần đó.
 Trước khi thuê máy, ghi phân công vào bảng ở [Phụ lục A](#phụ-lục-a-bảng-phân-công) để không có 2 máy chạy trùng.
+Muốn có ước tính thời gian thật trước khi chia việc thì đo thử các cặp nặng nhất ở [Phụ lục E](#phụ-lục-e-đo-thử-cặp-nặng-để-ước-tính).
 
 ---
 
 ## 1. Thuê máy (Vast.ai)
 
-- **GPU:** ≥ 16 GB VRAM. `yolo26` cần ≥ 24 GB. Mỗi máy chạy **1 worker**, vì 1 worker cần khoảng 11–13 GB VRAM.
+- **GPU:** mỗi máy chạy **1 worker**. VRAM tối thiểu cho 1 worker (preflight cộng thêm 25% dự phòng):
+
+  | Mô hình | VRAM dùng thật | GPU tối thiểu |
+  |---|---|---|
+  | yoloCCA | 9.3 GB | 15–16 GB (12 GB thì sát giới hạn: phải dùng `--skip-preflight`, xem Phụ lục C) |
+  | yolov5 / yolov8 | 10.4 / 10.9 GB | 15–16 GB |
+  | yolo26 | 13.1 GB | **20–24 GB** |
+
+  Thuê một loại máy cho cả 4 mô hình thì chọn **24 GB**, ví dụ RTX 4090. 24 GB vẫn chỉ đủ 1 worker, và chạy 2 worker
+  trên 1 GPU cũng chỉ nhanh hơn khoảng 10–30%. Tesla T4 (15 GB) chậm hơn A4000 khoảng 2–2.5 lần, chỉ nên giao cấu hình nhẹ.
 - **Ổ đĩa: 50 GB.** Môi trường và dữ liệu chiếm khoảng 12 GB. Mỗi cấu hình 500 ảnh tạo khoảng 2.2 GB kết quả, và khi đóng gói
   thì cần thêm 2.2 GB nữa.
 - **Template:** PyTorch (có sẵn git, tmux, rclone).
-- **Lưu ý:** `/workspace` trên máy Vast **không phải ổ lưu trữ bền**. Recycle hoặc Destroy là **mất hết**, nên phải đẩy kết quả lên Drive (mục 9)
+- **Lưu ý:** `/workspace` trên máy Vast **không phải ổ lưu trữ bền**. Recycle hoặc Destroy là **mất hết**, nên phải đẩy kết quả lên Drive (mục 10)
   trước khi trả máy. Tài khoản Vast hết tiền thì máy tự tắt và lần chạy chết theo, nên hãy nạp dư.
 
 ---
@@ -450,6 +460,7 @@ Cập nhật khi giao việc. Mỗi ô ghi tên máy và trạng thái.
 | `bind: address already in use` (53682) khi cấu hình rclone | `pkill rclone` rồi làm lại 5b |
 | `notify_run.py` thoát ngay với `Thiếu cấu hình` | Chưa có `notify.env`: làm mục 5, hoặc dùng lệnh "không email" ở 8b |
 | `ModuleNotFoundError` (pandas…) | Quên `source .venv/bin/activate`. Env `/venv/main` của Vast không có thư viện của dự án |
+| GPU 12 GB: preflight báo ✗ chỉ ở mục `Đủ VRAM?` | Nếu `VRAM đỉnh` < VRAM trống: chạy 8b với thêm `--skip-preflight`. Theo dõi khoảng 20 ảnh đầu, thấy `out of memory` thì chuyển sang máy ≥ 15 GB |
 
 ## Phụ lục D. Cột kết quả ↔ file Excel
 
@@ -461,3 +472,38 @@ Cập nhật khi giao việc. Mỗi ô ghi tên máy và trạng thái.
 | `avg_ssim` | SSIM |
 | `avg_lpips` | LPIP |
 | `success_rate` | SR |
+
+## Phụ lục E. Đo thử cặp nặng để ước tính
+
+`bench_heavy.py` đo các cặp nặng nhất (mặc định ε = 0.001 và 0.003) cho từng mô hình × dải, trên **K ảnh rải đều**
+trong danh sách 500 ảnh. Nó gọi `test.py` với **đúng tham số** như lần chạy thật, rồi suy ra số giờ cho 500 ảnh.
+Đối chiếu với kết quả thật: dữ liệu yolov8 high ε=0.005 cho ước tính 11.6 giờ, chạy thật là 11.3 giờ.
+
+Làm sau mục 4. Mục 5 là tuỳ chọn, chỉ cần nếu muốn đẩy danh sách ảnh lên Drive. **Không chạy cùng lúc với lần chạy thật** trên cùng GPU.
+
+```bash
+cd /workspace/adversarial-attack-yolov8 && source .venv/bin/activate
+python bench_heavy.py --dry-run          # xem danh sách việc sẽ đo
+tmux new -d -s bench "cd $PWD && source .venv/bin/activate && python bench_heavy.py --k 6 2>&1 | tee logs_bench.txt; exec bash"
+```
+
+- Mặc định đo 4 mô hình × 3 dải × 2 ε = 24 lần × 6 ảnh, theo thứ tự **low → mid → high**.
+  Mỗi ảnh tối đa 1000 vòng, nên trên RTX 4090 toàn bộ mất khoảng **5–8 giờ**.
+- Muốn nhanh hơn: `--k 4`, hoặc giới hạn `--models yolo26 yolov5`, `--freqs low`.
+- yolo26 tự bị bỏ qua nếu GPU < 20 GB.
+- Bị ngắt thì chạy lại đúng lệnh cũ: phần đã đo xong được bỏ qua.
+- Chưa có danh sách 500 ảnh của một mô hình thì script **tự lọc giống hệt `auto_attack.py`**, mỗi mô hình mất khoảng 3 phút.
+  Sau đó nên đẩy danh sách lên Drive cho các máy khác dùng chung (bước 7b, với `MODEL` tương ứng).
+
+Xem bảng ước tính bất cứ lúc nào, kể cả khi đang đo:
+
+```bash
+python bench_heavy.py --report
+```
+
+Bảng có 2 cột chính:
+- `est_hours_500`: số giờ ước tính cho 1 cấu hình 500 ảnh.
+- `max_hours_500`: số giờ khi mọi ảnh chạy đủ 1000 vòng, tức trần.
+
+Bảng cũng có `sec_per_iter`, dùng để quy đổi sang GPU khác. Kết quả lưu ở `bench/bench_results.csv`.
+Thư mục `bench/` chỉ để ước tính, **không phải kết quả thực nghiệm**, nên không đẩy vào các thư mục `adv_*_fog/`.
